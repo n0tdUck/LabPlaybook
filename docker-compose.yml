@@ -1,0 +1,27 @@
+# Self-hosting. SQLite by default (data kept in the "labplaybook-data" volume).
+#   cp .env.example .env   # then edit it
+#   docker compose up -d
+# For PostgreSQL instead, run: docker compose --profile postgres up -d
+# and set DATABASE_URL=postgres://labplaybook:labplaybook@db:5432/labplaybook in .env
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    env_file: .env
+    volumes:
+      - labplaybook-data:/app/data
+  db:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: labplaybook
+      POSTGRES_PASSWORD: labplaybook
+      POSTGRES_DB: labplaybook
+    volumes:
+      - labplaybook-pg:/var/lib/postgresql/data
+volumes:
+  labplaybook-data:
+  labplaybook-pg:
