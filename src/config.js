@@ -42,13 +42,20 @@ const config = {
   // Public address of the app, used in the links that are emailed (e.g. https://playbook.example.com).
   appUrl: (env.APP_URL || env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, ''),
   linkMinutes: Math.max(5, parseInt(env.LINK_VALID_MINUTES || '60', 10) || 60),
+  // Send through an email provider's HTTPS API instead of SMTP (works on hosts that block SMTP ports,
+  // such as Render's free plan). MAIL_PROVIDER: brevo | resend | sendgrid. Empty = use SMTP.
+  mailApi: {
+    provider: (env.MAIL_PROVIDER || '').trim().toLowerCase(),
+    apiKey: (env.MAIL_API_KEY || '').trim(),
+    url: (env.MAIL_API_URL || '').trim() // optional override of the provider's endpoint
+  },
   smtp: {
     host: (env.SMTP_HOST || '').trim(),
     port: parseInt(env.SMTP_PORT || '587', 10) || 587,
     secure: '', // filled in below: tls | starttls | none
     user: env.SMTP_USER || '',
     pass: env.SMTP_PASS || '',
-    from: (env.SMTP_FROM || env.SMTP_USER || '').trim()
+    from: (env.MAIL_FROM || env.SMTP_FROM || env.SMTP_USER || '').trim()
   }
 };
 
@@ -64,9 +71,15 @@ if (r2Given.some(Boolean) && !r2Given.every(Boolean)) {
   console.warn('[config] R2 backup is OFF because DATABASE_URL is set (it only applies to the SQLite file).');
 }
 
-config.selfService = !!(config.signupDomains.length && config.smtp.host && config.smtp.from && config.appUrl);
+if (config.mailApi.provider && !['brevo', 'resend', 'sendgrid'].includes(config.mailApi.provider)) {
+  console.warn(`[config] MAIL_PROVIDER "${config.mailApi.provider}" is not supported (use brevo, resend or sendgrid).`);
+  config.mailApi.provider = '';
+}
+config.mailApi.enabled = !!(config.mailApi.provider && config.mailApi.apiKey);
+config.mailReady = !!((config.mailApi.enabled || config.smtp.host) && config.smtp.from);
+config.selfService = !!(config.signupDomains.length && config.mailReady && config.appUrl);
 if (config.signupDomains.length && !config.selfService) {
-  console.warn('[config] Self-service sign-up and password reset are OFF: set SMTP_HOST, SMTP_FROM and APP_URL to turn them on.');
+  console.warn('[config] Self-service sign-up and password reset are OFF: set SMTP_FROM, APP_URL and either MAIL_PROVIDER + MAIL_API_KEY or SMTP_HOST.');
 }
 
 if (!config.sessionSecret) {
