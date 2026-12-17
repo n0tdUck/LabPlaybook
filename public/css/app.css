@@ -130,3 +130,5 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13.5px;font-weight:
 .backup-card{max-width:760px;margin:0 0 16px}.backup-card h3{margin-top:0;display:flex;align-items:center;gap:8px}
 .backup-card input[type=file]{display:block;margin:10px 0}
 .kv.wide{grid-template-columns:110px 1fr}.bad-text{color:var(--bad)}
+
+.mail-out{white-space:pre-wrap;background:#0d1b2a;color:#e6edf3;border-radius:8px;padding:10px 12px;font-size:12.5px;max-height:320px;overflow:auto}
