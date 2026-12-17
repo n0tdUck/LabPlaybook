@@ -160,12 +160,17 @@ async function sendApi({ to, subject, text }, api = config.mailApi, from = confi
     try { detail = (await res.text()).replace(/\s+/g, ' ').slice(0, 300); } catch { /* ignore */ }
     throw new Error(`${api.provider} API rejected the email: HTTP ${res.status}${detail ? ' ' + detail : ''}`);
   }
-  try { await res.arrayBuffer(); } catch { /* ignore */ }
+  let info = '';
+  try { info = (await res.text()).replace(/\s+/g, ' ').slice(0, 200); } catch { /* ignore */ }
+  const id = res.headers.get('x-message-id') || info;
+  return { provider: api.provider, status: res.status, id };
 }
 
 // The HTTPS API wins when it is configured; otherwise SMTP.
-function sendMail(msg) {
-  return config.mailApi.enabled ? sendApi(msg) : sendSmtp(msg);
+async function sendMail(msg) {
+  const r = config.mailApi.enabled ? await sendApi(msg) : (await sendSmtp(msg), { provider: 'smtp', status: 250, id: '' });
+  console.log(`[mail] Accepted by ${r.provider} for ${msg.to} (HTTP ${r.status}${r.id ? ', ' + r.id : ''})`);
+  return r;
 }
 
 module.exports = { sendMail, sendApi, sendSmtp, buildMessage, PROVIDERS };
