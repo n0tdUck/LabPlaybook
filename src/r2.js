@@ -51,6 +51,14 @@ async function request(method, body, c = config.r2) {
   return res;
 }
 
+function r2Hint(status, msg, c) {
+  if (/InvalidAccessKeyId/.test(msg)) return ' -> R2_ACCESS_KEY_ID is wrong: use the "Access Key ID" from an R2 API token, not the token value.';
+  if (/SignatureDoesNotMatch/.test(msg)) return ' -> R2_SECRET_ACCESS_KEY is wrong: paste the "Secret Access Key" from the same R2 API token.';
+  if (/NoSuchBucket/.test(msg)) return ` -> bucket "${c.bucket}" does not exist in this account: check R2_BUCKET and R2_ACCOUNT_ID.`;
+  if (status === 403) return ` -> the token cannot read bucket "${c.bucket}": give it "Object Read & Write" on this bucket, and check R2_ACCOUNT_ID (${c.endpoint}).`;
+  return '';
+}
+
 async function failure(res, what) {
   let detail = '';
   try { detail = (await res.text()).replace(/\s+/g, ' ').slice(0, 300); } catch { /* ignore */ }
@@ -61,7 +69,15 @@ async function failure(res, what) {
 async function head(c) {
   const res = await request('HEAD', null, c);
   if (res.status === 404) return null;
-  if (!res.ok) throw await failure(res, 'HEAD');
+  if (!res.ok) {
+    // A HEAD answer has no body, so repeat the request as GET to read R2's error code (e.g. AccessDenied).
+    let detail = res;
+    try { detail = await request('GET', null, c); } catch { /* keep the HEAD answer */ }
+    if (detail.ok) { try { await detail.arrayBuffer(); } catch { /* ignore */ } detail = res; }
+    const err = await failure(detail, 'access check');
+    err.message += r2Hint(detail.status, err.message, c);
+    throw err;
+  }
   const lm = res.headers.get('last-modified');
   return { size: Number(res.headers.get('content-length') || 0), lastModified: lm ? new Date(lm) : new Date(0) };
 }
