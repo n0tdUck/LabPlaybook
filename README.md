@@ -123,7 +123,7 @@ The same is available over HTTP for scripts (admin session cookie and the `X-Req
 
 ## Self-service accounts for @acloud.asia
 
-When `SMTP_HOST`, `SMTP_FROM` and `APP_URL` are set, the sign-in page shows **Create an account** and
+When email sending is configured (an email API or SMTP, see below) and `APP_URL` is known, the sign-in page shows **Create an account** and
 **Forgot your password?**
 
 - **Create an account**: the person enters their `@acloud.asia` address and receives a one-time link. Opening it lets
@@ -146,6 +146,23 @@ SMTP_USER=no-reply@acloud.asia
 SMTP_PASS=<password or app password>
 SMTP_FROM=Lab Playbook <no-reply@acloud.asia>
 ```
+
+### Sending through an email API (Render free plan)
+
+Render's free web services block the SMTP ports, so use a provider's HTTPS API instead. Supported:
+`brevo`, `resend`, `sendgrid`.
+
+```bash
+MAIL_PROVIDER=brevo
+MAIL_API_KEY=<API key from the provider>
+MAIL_FROM=Lab Playbook <sender-you-verified@example.com>
+APP_URL=https://<your-service>.onrender.com   # optional on Render
+```
+
+The sender in `MAIL_FROM` must be verified with the provider (a single sender address or a whole domain).
+When `MAIL_PROVIDER` and `MAIL_API_KEY` are set, the `SMTP_*` settings are ignored.
+
+### Sending through SMTP
 
 Any SMTP service works (port 587 with STARTTLS or 465 with TLS). If an email does not arrive, look for `[mail]` lines
 in the container log.
@@ -171,6 +188,7 @@ in the container log.
 | `SIGNUP_DOMAINS` | Email domains that can self-register as viewers and self-reset (default `acloud.asia`; empty = off). |
 | `APP_URL` | Public address of the app, used in emailed links. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Mail server for the links. |
+| `MAIL_PROVIDER`, `MAIL_API_KEY`, `MAIL_FROM` | Send the links through Brevo, Resend or SendGrid's HTTPS API instead of SMTP. |
 | `LINK_VALID_MINUTES` | Lifetime of an emailed link (default 60). |
 
 Platforms are listed in `src/config.js` if you want to add more.
