@@ -6,6 +6,8 @@ const cookieSession = require('cookie-session');
 const bcrypt = require('bcryptjs');
 const config = require('./config');
 const { knex, init } = require('./db');
+const backup = require('./backup');
+const mailer = require('./mailer');
 const attack = require('./attack');
 const { renderPlaybook } = require('./playbook/render');
 
@@ -55,6 +57,16 @@ function publicUser(u) {
 app.use('/api', (req, res, next) => {
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('X-Requested-With') !== 'LabPlaybook') {
     return res.status(403).json({ error: 'Missing request header' });
+  }
+  next();
+});
+
+// While an imported database is being swapped in, ask callers to retry.
+app.use('/api', (req, res, next) => {
+  if (backup.isBusy() && req.path !== '/health') return res.status(503).json({ error: 'The database is being replaced. Try again in a moment.' });
+  // Every successful change is followed by an upload of the database to R2 (when configured).
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    res.on('finish', () => { if (res.statusCode < 400) backup.markDirty(); });
   }
   next();
 });
@@ -124,11 +136,121 @@ app.post('/api/auth/password', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- self-service: sign up as a viewer, reset a forgotten password ----------
+// Both work the same way: a one-time link is emailed, and opening it lets the person choose a password.
+// That proves they own the mailbox, so nobody can claim or reset someone else's address.
+const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
+const domainAllowed = email => config.signupDomains.includes(email.slice(email.lastIndexOf('@') + 1));
+const domainList = () => config.signupDomains.map(d => '@' + d).join(', ');
+const needSelfService = () => { if (!config.selfService) fail(404, 'Self-service accounts are not enabled on this server'); };
+const GENERIC_SENT = 'If that address can use this service, an email with a link is on its way. The link works once and expires in ' +
+  (config.linkMinutes >= 120 ? `${Math.round(config.linkMinutes / 60)} hours` : `${config.linkMinutes} minutes`) + '.';
+
+const mailHits = new Map(); // 3 emails per address and 20 per IP in 15 minutes
+function mailAllowed(key, max) {
+  const now = Date.now(), a = mailHits.get(key);
+  if (mailHits.size > 5000) mailHits.clear();
+  if (!a || now - a.t > 15 * 60e3) { mailHits.set(key, { n: 1, t: now }); return true; }
+  return ++a.n <= max;
+}
+
+async function issueLink(email, purpose, name) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await knex('auth_tokens').where({ email }).orWhere('expires_at', '<', Date.now()).del();
+  await knex('auth_tokens').insert({
+    email, purpose, name: name || '', token_hash: sha256(token),
+    expires_at: Date.now() + config.linkMinutes * 60e3, created_at: new Date()
+  });
+  return `${config.appUrl}/#/set-password/${token}`;
+}
+
+function sendLinkMail(email, purpose, link, existing) {
+  const mins = config.linkMinutes;
+  const lines = purpose === 'signup'
+    ? [`Welcome to ${config.appName}.`, '', 'Open this link to choose a password and finish creating your account:', link]
+    : [existing ? `Someone asked to create a ${config.appName} account for this address, but you already have one. If you forgot your password, open this link to choose a new one:`
+      : `Open this link to choose a new password for ${config.appName}:`, link];
+  lines.push('', `The link works once and expires in ${mins} minutes.`, 'If you did not ask for this, ignore this email. Nothing changes until the link is used.');
+  const subject = purpose === 'signup' ? `${config.appName}: finish creating your account` : `${config.appName}: reset your password`;
+  // Sent in the background so the response does not reveal whether an account exists.
+  mailer.sendMail({ to: email, subject, text: lines.join('\n') })
+    .catch(e => console.error(`[mail] Could not send the ${purpose} email to ${email}: ${e.message}`));
+}
+
+app.get('/api/auth/options', (req, res) => res.json({
+  appName: config.appName, selfService: config.selfService, signupDomains: config.selfService ? config.signupDomains : []
+}));
+
+function selfServiceEmail(req) {
+  needSelfService();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  if (!isEmail(email)) fail(400, 'Enter a valid email address');
+  if (!domainAllowed(email)) fail(403, `Only ${domainList()} addresses can do this here. Ask the administrator for help.`);
+  if (!mailAllowed('ip|' + req.ip, 20) || !mailAllowed('to|' + email, 3)) fail(429, 'Too many requests. Try again in 15 minutes.');
+  return email;
+}
+// Self-service never touches the admin account or a disabled one.
+const selfServiceUser = u => u && bool(u.active) && u.role !== 'admin';
+
+app.post('/api/auth/register', async (req, res) => {
+  const email = selfServiceEmail(req);
+  const name = str(req.body.name, 120, 'Name').trim();
+  const u = await knex('users').where({ email }).first();
+  if (!u) sendLinkMail(email, 'signup', await issueLink(email, 'signup', name));
+  else if (selfServiceUser(u)) sendLinkMail(email, 'reset', await issueLink(email, 'reset'), true);
+  res.json({ ok: true, message: GENERIC_SENT });
+});
+
+app.post('/api/auth/forgot', async (req, res) => {
+  const email = selfServiceEmail(req);
+  const u = await knex('users').where({ email }).first();
+  if (selfServiceUser(u)) sendLinkMail(email, 'reset', await issueLink(email, 'reset'));
+  res.json({ ok: true, message: GENERIC_SENT });
+});
+
+async function loadLink(req) {
+  needSelfService();
+  const token = String(req.body.token || '');
+  const row = token.length >= 20 && token.length <= 200 ? await knex('auth_tokens').where({ token_hash: sha256(token) }).first() : null;
+  if (!row || Number(row.expires_at) < Date.now() || !domainAllowed(row.email)) fail(400, 'This link is not valid any more. Ask for a new one.');
+  return row;
+}
+
+app.post('/api/auth/link', async (req, res) => {
+  const row = await loadLink(req);
+  res.json({ purpose: row.purpose, email: row.email, name: row.name });
+});
+
+app.post('/api/auth/complete', async (req, res) => {
+  const row = await loadLink(req);
+  const password = req.body.password;
+  if (typeof password !== 'string' || password.length < 10) fail(400, 'Password must be at least 10 characters');
+  if (password.length > 200) fail(400, 'Password is too long');
+  const password_hash = await bcrypt.hash(password, 12);
+  let u = await knex('users').where({ email: row.email }).first();
+  if (u) {
+    if (!selfServiceUser(u)) fail(400, 'This link is not valid any more. Ask the administrator for help.');
+    await knex('users').where({ id: u.id }).update({
+      password_hash, must_change_password: false, session_version: u.session_version + 1, last_login_at: new Date()
+    });
+  } else {
+    if (row.purpose !== 'signup') fail(400, 'This link is not valid any more. Ask for a new one.');
+    const name = 'name' in req.body ? str(req.body.name, 120, 'Name').trim() : row.name;
+    // Self-service accounts are always viewers. The admin can raise the role afterwards.
+    await knex('users').insert({ email: row.email, name, role: 'viewer', active: true, password_hash, must_change_password: false, last_login_at: new Date() });
+  }
+  await knex('auth_tokens').where({ email: row.email }).del();
+  u = await knex('users').where({ email: row.email }).first();
+  req.session = { uid: u.id, sv: u.session_version };
+  res.json({ user: publicUser(u), created: row.purpose === 'signup' });
+});
+
 // ---------- reference data ----------
 app.get('/api/meta', requireAuth, (req, res) => {
   res.json({
     appName: config.appName, platforms: config.platforms, difficulties: config.difficulties,
-    attackVersion: attack.data.version, tactics: attack.data.tactics, adminEmail: config.adminEmail
+    attackVersion: attack.data.version, tactics: attack.data.tactics, adminEmail: config.adminEmail,
+    selfService: config.selfService, signupDomains: config.selfService ? config.signupDomains : []
   });
 });
 app.get('/api/attack/techniques', requireAuth, (req, res) => {
@@ -312,6 +434,37 @@ app.delete('/api/users/:id', adminOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- database backup (admin) ----------
+app.get('/api/admin/database/status', adminOnly, (req, res) => res.json(backup.status()));
+
+// Download a consistent copy of the SQLite database.
+app.get('/api/admin/database/export', adminOnly, async (req, res) => {
+  const buf = await backup.snapshot();
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  res.set({
+    'Content-Type': 'application/vnd.sqlite3',
+    'Content-Disposition': `attachment; filename="labplaybook-${stamp}.sqlite"`,
+    'Cache-Control': 'no-store'
+  });
+  res.send(buf);
+});
+
+// Replace the database with an uploaded SQLite file (the request body is the file itself).
+app.post('/api/admin/database/import', adminOnly, express.raw({ type: () => true, limit: config.importMaxMb + 'mb' }), async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) fail(400, 'Choose a SQLite database file to import');
+  const result = await backup.importDatabase(req.body);
+  req.session = null; // accounts may differ in the imported data: sign in again
+  res.json({ ok: true, ...result });
+});
+
+// Upload to R2 right now instead of waiting for the next change.
+app.post('/api/admin/database/sync', adminOnly, async (req, res) => {
+  if (!backup.status().r2.enabled) fail(400, 'R2 backup is not configured on this server');
+  const ok = await backup.uploadNow();
+  if (!ok) fail(502, 'Upload to R2 failed: ' + (backup.status().r2.lastError || 'unknown error'));
+  res.json(backup.status());
+});
+
 // ---------- playbook generation ----------
 app.post('/api/playbook/render', requireAuth, async (req, res) => {
   const ids = (Array.isArray(req.body.techniqueIds) ? req.body.techniqueIds : []).map(Number).filter(Number.isInteger);
@@ -342,14 +495,33 @@ app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, '..', 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'The file is too large' });
   if (status >= 500) console.error(err);
   res.status(status).json({ error: status >= 500 ? 'Server error' : err.message });
 });
 
+async function start() {
+  await backup.restoreOnStart(); // bring the SQLite file back from R2 before it is opened
+  await init();
+  const server = app.listen(config.port, () => console.log(`${config.appName} listening on port ${config.port}`));
+  backup.markDirty(); // make sure R2 holds what this start-up created or changed
+  let stopping = false;
+  const stop = async sig => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`${sig} received, shutting down`);
+    server.close();
+    const giveUp = setTimeout(() => process.exit(1), 15000); // stay inside the container's stop grace period
+    try { await backup.flush(); } catch (e) { console.error('[backup] Final upload failed:', e.message); }
+    clearTimeout(giveUp);
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => stop('SIGTERM'));
+  process.on('SIGINT', () => stop('SIGINT'));
+}
+
 if (require.main === module) {
-  init().then(() => {
-    app.listen(config.port, () => console.log(`${config.appName} listening on port ${config.port}`));
-  }).catch(e => { console.error('Startup failed:', e); process.exit(1); });
+  start().catch(e => { console.error('Startup failed:', e); process.exit(1); });
 }
 
 module.exports = { app, init };

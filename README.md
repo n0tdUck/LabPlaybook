@@ -15,6 +15,10 @@ content is your own lab techniques instead of countermeasures.
   - **Editor**: adds techniques that everyone can see; edits or deletes their own (and the shipped SAMPLE ones); saves shared templates.
   - **Viewer**: browses the library, builds, previews and downloads playbooks. Cannot add or change anything.
   - The admin role cannot be given to anyone else; the server enforces this.
+- **Self-service viewer accounts**: anyone with an `@acloud.asia` address (configurable) can create their own
+  **viewer** account and reset a forgotten password. Both use a one-time link sent to that mailbox.
+- **Database backup**: the SQLite file is kept in **Cloudflare R2** and restored when the container starts,
+  and the admin can **export** and **import** the database by hand from the **Backup** page.
 - **Technique library**: title, ATT&CK technique (searchable picker with all v20.1 Enterprise techniques), tactic
   (from the Enterprise matrix, limited to the chosen technique's tactics), platforms (Windows, Linux, macOS, Entra ID, AWS),
   difficulty, time, summary, objective, prerequisites, ordered steps with copyable commands, expected result,
@@ -63,6 +67,89 @@ docker compose up -d --build        # SQLite in a named volume
 
 Put it behind HTTPS (for example Caddy or nginx) and set `SECURE_COOKIES=true`.
 
+## Keep the database in Cloudflare R2
+
+A container's disk can disappear on a redeploy. With R2 configured, the app keeps `labplaybook.sqlite` in a bucket:
+
+- **When the container starts** it downloads the file from R2 before opening the database.
+- **After every change** (a few seconds later, so a burst of edits is one upload) and **on shutdown** it uploads a
+  consistent snapshot back to R2.
+
+Set-up:
+
+1. In the Cloudflare dashboard: **R2 > Create bucket** (for example `lab-playbook`).
+2. **R2 > Manage R2 API Tokens > Create API token**, permission **Object Read & Write**, limited to that bucket.
+   Copy the **Access Key ID** and **Secret Access Key**. Your **Account ID** is shown on the R2 overview page.
+3. Put them in `.env` and restart:
+
+```bash
+R2_ACCOUNT_ID=<account id>
+R2_BUCKET=lab-playbook
+R2_ACCESS_KEY_ID=<access key id>
+R2_SECRET_ACCESS_KEY=<secret access key>
+```
+
+The first start uploads the current database. The admin's **Backup** page shows what happened at start-up, the time of
+the last upload and any error, and has an **Upload to R2 now** button.
+
+Rules the app follows, so a backup is never lost by accident:
+
+- R2 has a backup and there is no local file (fresh container): the backup is downloaded.
+- Both exist: the backup is downloaded, unless the local file changed *after* the backup was saved (for example an
+  upload failed before a crash). Then the local file is kept and uploaded.
+- R2 cannot be reached and there is no local file: the app **refuses to start** rather than begin with an empty
+  database and overwrite the backup later. With a local file it starts on that and keeps retrying the upload.
+- A failed upload is retried every minute and shown on the Backup page.
+
+Notes: run **one** container per bucket object (two would overwrite each other). The `labplaybook-data` volume in
+`docker-compose.yml` is now optional; keeping it only adds a second copy. Turn on **object versioning or a lifecycle
+rule** in R2 if you want older copies as well. R2 backup applies to SQLite only; it is ignored when `DATABASE_URL` is set.
+
+## Export and import the database by hand
+
+Sign in as the admin and open **Backup**:
+
+- **Download database** gives one `labplaybook-<date>-<time>.sqlite` file with everything (users, techniques,
+  templates). It contains password hashes, so keep it private.
+- **Import and replace** takes such a file and replaces all data on the server. The file is checked first
+  (SQLite integrity check, and it must contain the Lab Playbook tables). The previous database is kept in the data
+  folder as `labplaybook.sqlite.before-import` and is put back automatically if the new one cannot be started.
+  After an import everyone signs in again; the address in `ADMIN_EMAIL` is always the admin, with the password stored
+  in the imported file (if the file has no such account, one is created from `ADMIN_PASSWORD`, or a one-time
+  password is printed in the log). With R2 on, the imported database is uploaded straight away.
+
+The same is available over HTTP for scripts (admin session cookie and the `X-Requested-With: LabPlaybook` header):
+`GET /api/admin/database/export`, `POST /api/admin/database/import` (body = the file), `POST /api/admin/database/sync`.
+
+## Self-service accounts for @acloud.asia
+
+When `SMTP_HOST`, `SMTP_FROM` and `APP_URL` are set, the sign-in page shows **Create an account** and
+**Forgot your password?**
+
+- **Create an account**: the person enters their `@acloud.asia` address and receives a one-time link. Opening it lets
+  them choose a password; the account is created as a **viewer**. The admin can raise the role on the Users page.
+- **Forgot your password?**: same idea, the link lets them choose a new password and signs out their other sessions.
+- Links work once and expire after `LINK_VALID_MINUTES` (60 by default). Only a hash of the link is stored.
+- Because the link goes to the mailbox, nobody can claim or reset an address they do not own. The page always answers
+  "if that address can use this service, an email is on its way", so it does not reveal who has an account.
+- Limits: 3 emails per address and 20 per IP in 15 minutes.
+- Self-service never applies to the admin account, to disabled accounts, or to addresses outside `SIGNUP_DOMAINS`.
+  To keep someone out, **disable** the account instead of deleting it (a deleted address can sign up again).
+- Change the allowed domains with `SIGNUP_DOMAINS=acloud.asia,example.org`, or set it empty to turn the feature off.
+
+```bash
+SIGNUP_DOMAINS=acloud.asia
+APP_URL=https://playbook.example.com
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=no-reply@acloud.asia
+SMTP_PASS=<password or app password>
+SMTP_FROM=Lab Playbook <no-reply@acloud.asia>
+```
+
+Any SMTP service works (port 587 with STARTTLS or 465 with TLS). If an email does not arrive, look for `[mail]` lines
+in the container log.
+
 ## Configuration
 
 | Variable | Purpose |
@@ -76,6 +163,15 @@ Put it behind HTTPS (for example Caddy or nginx) and set `SECURE_COOKIES=true`.
 | `SEED_SAMPLE_TECHNIQUES` | `false` to start with an empty library (the 5 samples are labelled SAMPLE). |
 | `SECURE_COOKIES` | `true` when served over HTTPS (on by default on Render). |
 | `APP_NAME`, `PORT` | Display name and port. |
+| `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Turn on the R2 backup of the SQLite file. |
+| `R2_OBJECT_KEY` | Object name in the bucket (default `labplaybook.sqlite`). |
+| `R2_SYNC_DELAY_SECONDS` | Wait after a change before uploading (default 5). |
+| `R2_ENDPOINT` | Full S3 endpoint, only for jurisdiction-specific buckets. |
+| `IMPORT_MAX_MB` | Largest database file the admin can import (default 200). |
+| `SIGNUP_DOMAINS` | Email domains that can self-register as viewers and self-reset (default `acloud.asia`; empty = off). |
+| `APP_URL` | Public address of the app, used in emailed links. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Mail server for the links. |
+| `LINK_VALID_MINUTES` | Lifetime of an emailed link (default 60). |
 
 Platforms are listed in `src/config.js` if you want to add more.
 
@@ -88,6 +184,10 @@ top to bottom (ATT&CK lists parent techniques alphabetically, each followed by i
 ATT&CK ID come last in their tactic, then by title.
 
 ## Updating ATT&CK
+
+The app needs `src/data/attack-enterprise.json`. If that file is not in the source, the Docker and Render builds
+create it automatically (`npm run ensure:data` downloads MITRE's latest Enterprise bundle; set `ATTACK_VERSION`,
+for example `17.1`, to pin a release). To build or refresh it by hand:
 
 ```bash
 curl -L -o /tmp/enterprise-attack.json https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json

@@ -4,7 +4,7 @@ services:
     name: lab-playbook
     runtime: node
     plan: free
-    buildCommand: npm ci --omit=dev
+    buildCommand: npm ci --omit=dev && npm run ensure:data
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:

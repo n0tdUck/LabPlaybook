@@ -1,104 +1,109 @@
 'use strict';
-// Sample entries so a fresh install has something to look at. They are flagged is_sample
-// and labelled SAMPLE in the UI; editors can edit or delete them.
+// Example techniques added to an empty library on first start (SEED_SAMPLE_TECHNIQUES=true).
+// They are shown with a SAMPLE label; editors can change or delete them.
+// Every command is harmless and meant for an isolated lab machine the student is allowed to use.
 module.exports = [
   {
-    title: 'Run commands with PowerShell',
+    title: 'List local user accounts',
+    attack_id: 'T1087.001',
+    tactic: 'discovery',
+    platforms: ['Windows', 'Linux'],
+    difficulty: 'Beginner',
+    est_minutes: 10,
+    summary: 'Find out which local accounts exist on a host, the way an intruder does right after getting a shell.',
+    objective: 'List the local accounts on the lab host and identify which of them have administrative rights.',
+    prerequisites: '- A shell on the lab host as a standard user\n- No extra tools: only built-in commands are used',
+    steps: [
+      { title: 'List accounts on Windows', body: 'Run this in a Command Prompt or PowerShell window.', command: 'net user' },
+      { title: 'List local administrators on Windows', body: 'Members of this group can take full control of the host.', command: 'net localgroup administrators' },
+      { title: 'List accounts on Linux', body: 'Accounts with a real login shell are the interesting ones.', command: "grep -vE '(nologin|false)$' /etc/passwd | cut -d: -f1,3,7" },
+      { title: 'List sudo-capable users on Linux', body: 'The group is `sudo` on Debian/Ubuntu and `wheel` on RHEL-based systems.', command: 'getent group sudo wheel' }
+    ],
+    verification: 'You have a list of account names and you can name at least one account with administrative rights.',
+    detection: 'Look for `net.exe` / `net1.exe` with `user` or `localgroup` arguments in process creation logs (Windows Security 4688 or Sysmon 1). On Linux, look for reads of `/etc/passwd` by interactive shells in auditd. A single command is normal admin work; several discovery commands within a minute from one session is the signal.',
+    cleanup: 'Nothing to clean up: these commands only read information.',
+    references: ['https://attack.mitre.org/techniques/T1087/001/']
+  },
+  {
+    title: 'Run a command with PowerShell',
     attack_id: 'T1059.001',
     tactic: 'execution',
     platforms: ['Windows'],
     difficulty: 'Beginner',
     est_minutes: 15,
-    summary: 'Use PowerShell to run commands on a lab host and see what a defender can record about it.',
-    objective: 'Understand how PowerShell is used to execute commands, and where that activity is logged.',
-    prerequisites: '- A Windows 10/11 or Server lab VM\n- A local user account\n- PowerShell Script Block Logging enabled (see step 1)',
+    summary: 'Run a harmless encoded PowerShell command and see what it leaves behind in the logs.',
+    objective: 'Execute a PowerShell command in plain and in Base64-encoded form, then find both runs in the event log.',
+    prerequisites: '- A Windows lab host\n- PowerShell Script Block Logging turned on (Group Policy: *Turn on PowerShell Script Block Logging*)',
     steps: [
-      { title: 'Turn on Script Block Logging', body: 'Open an **elevated** PowerShell window and enable logging so your activity is recorded.', command: 'New-Item -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging" -Force\nSet-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging" -Name EnableScriptBlockLogging -Value 1' },
-      { title: 'Run a few discovery commands', body: 'Open a normal PowerShell window and run:', command: 'whoami /all\nGet-Process | Select-Object -First 5\nGet-ChildItem Env:' },
-      { title: 'Run an encoded command', body: 'Attackers often hide commands with `-EncodedCommand`. Encode a harmless command and run it.', command: '$cmd = \'Write-Output "Hello from the lab"\'\n$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))\npowershell.exe -NoProfile -EncodedCommand $enc' }
+      { title: 'Run a plain command', body: 'This only prints who you are and the host name.', command: 'powershell.exe -NoProfile -Command "whoami; hostname"' },
+      { title: 'Build the encoded form', body: 'Attackers encode commands to hide them from a quick look. Run this inside PowerShell and copy the output.', command: "[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('whoami; hostname'))" },
+      { title: 'Run the encoded command', body: 'Replace `<BASE64>` with the text from the previous step.', command: 'powershell.exe -NoProfile -EncodedCommand <BASE64>' }
     ],
-    verification: 'The console prints `Hello from the lab`. Event ID **4104** entries appear in *Applications and Services Logs > Microsoft > Windows > PowerShell > Operational* and show the decoded script text.',
-    detection: '- Event ID 4104 (Script Block Logging) shows the decoded command\n- Look for `-EncodedCommand`, `-enc`, `-nop`, `-w hidden` in process command lines (Sysmon Event ID 1, Security 4688)',
-    cleanup: 'Leave logging on for the rest of the lab. To remove it later:\n```\nRemove-Item -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging" -Recurse\n```',
-    references: ['https://attack.mitre.org/techniques/T1059/001/', 'https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_logging_windows']
+    verification: 'Both runs print your user name and the host name. The encoded run shows the same output as the plain one.',
+    detection: 'Event ID 4104 in *Microsoft-Windows-PowerShell/Operational* records the decoded script text, even for the encoded run. In process creation logs, alert on `powershell.exe` with `-EncodedCommand` (also `-enc`, `-e`) and `-NoProfile`, especially when the parent is an Office application or a browser.',
+    cleanup: 'Close the PowerShell window. Nothing was changed on the host.',
+    references: ['https://attack.mitre.org/techniques/T1059/001/']
   },
   {
-    title: 'Persist with a cron job',
-    attack_id: 'T1053.003',
+    title: 'Persist with a scheduled task',
+    attack_id: 'T1053.005',
     tactic: 'persistence',
-    platforms: ['Linux', 'macOS'],
-    difficulty: 'Beginner',
-    est_minutes: 10,
-    summary: 'Create a user cron job that runs every minute, then find it the way a defender would.',
-    objective: 'See how scheduled jobs keep code running after logout or reboot.',
-    prerequisites: '- A Linux or macOS lab VM\n- A normal user account with a shell',
-    steps: [
-      { title: 'Add a cron entry', body: 'Append a job that writes a timestamp to a file every minute.', command: '(crontab -l 2>/dev/null; echo "* * * * * date >> /tmp/lab-cron.txt") | crontab -' },
-      { title: 'Wait and check', body: 'Wait at least one minute, then read the file.', command: 'sleep 70; cat /tmp/lab-cron.txt' },
-      { title: 'Hunt for it', body: 'Switch to the defender role and list every user crontab.', command: 'crontab -l\nsudo ls -la /var/spool/cron/crontabs/ 2>/dev/null || sudo ls -la /var/spool/cron/' }
-    ],
-    verification: '`/tmp/lab-cron.txt` gains one new line each minute, and `crontab -l` shows the entry.',
-    detection: '- File changes under `/var/spool/cron/` and `/etc/cron*`\n- `crontab` process executions in auditd or EDR telemetry',
-    cleanup: '```\ncrontab -l | grep -v lab-cron | crontab -\nrm -f /tmp/lab-cron.txt\n```',
-    references: ['https://attack.mitre.org/techniques/T1053/003/']
-  },
-  {
-    title: 'Enumerate local accounts',
-    attack_id: 'T1087.001',
-    tactic: 'discovery',
-    platforms: ['Windows', 'Linux', 'macOS'],
-    difficulty: 'Beginner',
-    est_minutes: 10,
-    summary: 'List local users and groups with built-in tools on each operating system.',
-    objective: 'Learn which built-in commands reveal local accounts, and why attackers run them early.',
-    prerequisites: '- One Windows and one Linux or macOS lab VM',
-    steps: [
-      { title: 'Windows', body: 'In Command Prompt or PowerShell:', command: 'net user\nnet localgroup administrators\nGet-LocalUser' },
-      { title: 'Linux', body: 'In a terminal:', command: 'cat /etc/passwd | cut -d: -f1\ngetent group sudo' },
-      { title: 'macOS', body: 'In Terminal:', command: 'dscl . list /Users | grep -v "^_"\ndscl . read /Groups/admin GroupMembership' }
-    ],
-    verification: 'Each command prints the account names on that host, including your own user.',
-    detection: '- Bursts of `net.exe`, `net1.exe`, `dscl` or reads of `/etc/passwd` from one session\n- Windows Security Event ID 4798 (local group membership enumerated)',
-    cleanup: 'Nothing to clean up: these commands only read information.',
-    references: ['https://attack.mitre.org/techniques/T1087/001/']
-  },
-  {
-    title: 'Enumerate Entra ID users',
-    attack_id: 'T1087.004',
-    tactic: 'discovery',
-    platforms: ['Entra ID'],
+    platforms: ['Windows'],
     difficulty: 'Intermediate',
     est_minutes: 20,
-    summary: 'Use Microsoft Graph PowerShell with an ordinary user account to list directory users.',
-    objective: 'Show that any signed-in Entra ID user can read much of the directory by default.',
-    prerequisites: '- A lab Entra ID tenant (never production)\n- A standard, non-admin test user\n- The Microsoft.Graph PowerShell module: `Install-Module Microsoft.Graph -Scope CurrentUser`',
+    summary: 'Create a scheduled task that runs a harmless command at every logon, then remove it.',
+    objective: 'Show how a scheduled task survives a reboot, and learn which log entries reveal its creation.',
+    prerequisites: '- A Windows lab host and a standard user account\n- Audit policy *Other Object Access Events* enabled if you want Security event 4698',
     steps: [
-      { title: 'Sign in as the test user', body: 'Request read-only scopes.', command: 'Connect-MgGraph -Scopes "User.ReadBasic.All","Group.Read.All"' },
-      { title: 'List users and groups', body: '', command: 'Get-MgUser -All | Select-Object DisplayName,UserPrincipalName\nGet-MgGroup -All | Select-Object DisplayName' }
+      { title: 'Create the task', body: 'The task only writes a line to a text file in your temp folder.', command: 'schtasks /Create /TN "LabPlaybookSample" /SC ONLOGON /TR "cmd.exe /c echo task-ran >> %TEMP%\\lab-sample.txt" /F' },
+      { title: 'Check that it exists', body: '', command: 'schtasks /Query /TN "LabPlaybookSample" /V /FO LIST' },
+      { title: 'Trigger it once', body: 'Running it by hand saves you a sign-out.', command: 'schtasks /Run /TN "LabPlaybookSample"' },
+      { title: 'Confirm it ran', body: '', command: 'type %TEMP%\\lab-sample.txt' }
     ],
-    verification: 'You see the users and groups in the tenant even though the test account has no admin role.',
-    detection: '- Entra ID sign-in logs for *Microsoft Graph Command Line Tools*\n- Microsoft Graph activity logs showing many `/users` reads from one account',
-    cleanup: '```\nDisconnect-MgGraph\n```',
-    references: ['https://attack.mitre.org/techniques/T1087/004/']
+    verification: 'The query shows the task with the trigger *At logon time*, and `lab-sample.txt` contains `task-ran`.',
+    detection: 'Security event 4698 (*A scheduled task was created*) contains the full task XML, including the command. *Microsoft-Windows-TaskScheduler/Operational* event 106 records the registration. In process logs, look for `schtasks.exe /Create` started by a user shell or script host, and for tasks whose action points to `cmd.exe`, `powershell.exe` or a path under a user profile.',
+    cleanup: 'Delete the task and the file:\n\n`schtasks /Delete /TN "LabPlaybookSample" /F`\n\n`del %TEMP%\\lab-sample.txt`',
+    references: ['https://attack.mitre.org/techniques/T1053/005/']
   },
   {
-    title: 'Discover AWS infrastructure',
+    title: 'Check and use sudo rights',
+    attack_id: 'T1548.003',
+    tactic: 'privilege-escalation',
+    platforms: ['Linux'],
+    difficulty: 'Intermediate',
+    est_minutes: 20,
+    summary: 'See what a user may run through sudo and how the sudo timestamp cache lets later commands run without a password.',
+    objective: 'List your sudo rights, run one command as root, and observe that a second command inside the cache window is not asked for a password.',
+    prerequisites: '- A Linux lab host\n- A lab user that is allowed to use sudo and whose password you know',
+    steps: [
+      { title: 'List your sudo rights', body: 'Entries marked `NOPASSWD` never ask for a password.', command: 'sudo -l' },
+      { title: 'Run a command as root', body: 'You are asked for your password the first time.', command: 'sudo id' },
+      { title: 'Run a second command', body: 'Inside the cache window (15 minutes by default) no password is asked. Any process in this session could do the same.', command: 'sudo whoami' },
+      { title: 'Drop the cached credential', body: 'After this, the next sudo command asks for the password again.', command: 'sudo -k' }
+    ],
+    verification: '`sudo id` prints `uid=0(root)`. The second command runs without a prompt, and after `sudo -k` the prompt is back.',
+    detection: 'Every sudo run is written to `/var/log/auth.log` (Debian/Ubuntu) or `/var/log/secure` (RHEL) with the user, terminal, working directory and command. Watch for `sudo -l` from service accounts, for sudo runs from unusual parents such as web server processes, and for changes to `/etc/sudoers` or `/etc/sudoers.d/` (auditd watch with `-w /etc/sudoers -p wa`).',
+    cleanup: 'Run `sudo -k` to clear the cached credential. Nothing else was changed.',
+    references: ['https://attack.mitre.org/techniques/T1548/003/']
+  },
+  {
+    title: 'Map an AWS account with read-only calls',
     attack_id: 'T1580',
     tactic: 'discovery',
     platforms: ['AWS'],
-    difficulty: 'Intermediate',
-    est_minutes: 20,
-    summary: 'Use the AWS CLI with lab credentials to map instances, buckets and identity.',
-    objective: 'Understand what a stolen access key reveals, and how CloudTrail records it.',
-    prerequisites: '- A lab AWS account with CloudTrail enabled\n- AWS CLI v2 and a test IAM user with read-only access',
+    difficulty: 'Beginner',
+    est_minutes: 15,
+    summary: 'Use a set of lab credentials to find out who you are and what is running in the account.',
+    objective: 'Identify the caller and list compute and storage resources using read-only AWS CLI calls, then find those calls in CloudTrail.',
+    prerequisites: '- A lab AWS account (never a production one)\n- AWS CLI configured with a read-only lab profile, for example `--profile lab`\n- CloudTrail enabled in the lab account',
     steps: [
-      { title: 'Check who you are', body: '', command: 'aws sts get-caller-identity' },
-      { title: 'List resources', body: 'Run these in the lab region.', command: 'aws ec2 describe-instances --query "Reservations[].Instances[].InstanceId"\naws s3 ls\naws iam list-users' },
-      { title: 'Find your activity in CloudTrail', body: 'Switch to the defender role.', command: 'aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=GetCallerIdentity --max-results 5' }
+      { title: 'Find out who you are', body: 'This call needs no permission and is usually the first thing run with found credentials.', command: 'aws sts get-caller-identity --profile lab' },
+      { title: 'List virtual machines', body: '', command: 'aws ec2 describe-instances --profile lab --query "Reservations[].Instances[].[InstanceId,State.Name,PrivateIpAddress]" --output table' },
+      { title: 'List storage buckets', body: '', command: 'aws s3api list-buckets --profile lab --query "Buckets[].Name" --output table' }
     ],
-    verification: 'The CLI returns your identity ARN and resource lists, and CloudTrail shows the matching events.',
-    detection: '- CloudTrail: `GetCallerIdentity` followed by many `Describe*`/`List*` calls from one key\n- GuardDuty findings such as *Discovery:IAMUser/AnomalousBehavior*',
-    cleanup: 'Deactivate the test access key when the lab ends:\n```\naws iam update-access-key --user-name <test-user> --access-key-id <key-id> --status Inactive\n```',
+    verification: 'You know the account ID and the identity ARN you are using, and you have a list of instances and buckets (the lists may be empty in a new lab account).',
+    detection: 'CloudTrail records `GetCallerIdentity`, `DescribeInstances` and `ListBuckets` with the access key, source IP and user agent. A burst of different `Describe*` / `List*` calls from one identity in a short time, an identity calling services it never used before, or many `AccessDenied` errors are the usual signs of account discovery.',
+    cleanup: 'Nothing to clean up: all calls are read-only.',
     references: ['https://attack.mitre.org/techniques/T1580/']
   }
 ];

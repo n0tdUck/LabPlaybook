@@ -143,7 +143,7 @@
       ['home', '#/', 'Home'], ['build', '#/build', 'Build playbook'], ['review', '#/review', 'Review & export'],
       ['library', '#/techniques', 'Technique library']
     ];
-    if (can.admin()) nav.push(['users', '#/users', 'Users']);
+    if (can.admin()) nav.push(['users', '#/users', 'Users'], ['backup', '#/backup', 'Backup']);
     app.innerHTML = `<header class="nav">
       <a class="brand" href="#/"><span class="logo" aria-hidden="true"></span>${esc(S.meta ? S.meta.appName : 'Lab Playbook')}</a>
       <nav>${nav.map(([k, h, l]) => `<a href="${h}" class="${active === k ? 'on' : ''}">${l}${k === 'build' ? ' <span id="cartBadge" class="badge" hidden></span>' : ''}</a>`).join('')}</nav>
@@ -158,22 +158,92 @@
   }
 
   // ---------- views ----------
-  function viewLogin() {
-    app.innerHTML = `<div class="auth"><form class="auth-card" id="f">
-      <div class="brand big"><span class="logo"></span>Lab Playbook</div>
+  async function authOptions() {
+    if (!S.opts) S.opts = await api('GET', '/api/auth/options').catch(() => ({ selfService: false, signupDomains: [] }));
+    return S.opts;
+  }
+  const domainsText = o => o.signupDomains.map(d => '@' + d).join(' or ');
+  const authCard = inner => `<div class="auth"><form class="auth-card" id="f">
+      <div class="brand big"><span class="logo"></span>${esc((S.opts && S.opts.appName) || 'Lab Playbook')}</div>${inner}</form></div>`;
+
+  async function viewLogin() {
+    const o = await authOptions();
+    app.innerHTML = authCard(`
       <p class="muted">Sign in to build lab playbooks from the shared technique library.</p>
       <label>Email<input name="email" type="email" autocomplete="username" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <div class="err" id="err"></div>
       <button class="btn primary block">Sign in</button>
-      <p class="muted small">No account? Ask the administrator to add you.</p>
-    </form></div>`;
+      ${o.selfService
+        ? `<p class="auth-links"><a href="#/forgot">Forgot your password?</a><a href="#/register">Create an account</a></p>
+           <p class="muted small">Anyone with an ${esc(domainsText(o))} address can create a viewer account. Others: ask the administrator to add you.</p>`
+        : '<p class="muted small">No account? Ask the administrator to add you.</p>'}`);
     $('#f').onsubmit = async e => {
       e.preventDefault();
       const fd = new FormData(e.target);
       try {
         const r = await api('POST', '/api/auth/login', { email: fd.get('email'), password: fd.get('password') });
         S.me = r.user; await boot(); go(S.me.must_change_password ? '#/account' : '#/');
+      } catch (err) { $('#err').textContent = err.message; }
+    };
+  }
+
+  // Sign up (viewer) and forgotten password share one form: enter the email, get a one-time link.
+  async function viewEmailLink(kind) {
+    const o = await authOptions();
+    if (!o.selfService) { go('#/login'); return; }
+    const signup = kind === 'register';
+    app.innerHTML = authCard(`
+      <h2 class="auth-title">${signup ? 'Create an account' : 'Reset your password'}</h2>
+      <p class="muted">${signup
+        ? `For ${esc(domainsText(o))} addresses. You get a <b>viewer</b> account: browse the library, build and download playbooks.`
+        : 'Enter your email address and we will send you a link to choose a new password.'}</p>
+      <label>Work email<input name="email" type="email" autocomplete="username" placeholder="you@${esc(o.signupDomains[0] || 'example.com')}" required></label>
+      ${signup ? '<label>Your name <span class="muted small">(optional)</span><input name="name" maxlength="120" autocomplete="name"></label>' : ''}
+      <div class="err" id="err"></div>
+      <button class="btn primary block">${signup ? 'Email me a sign-up link' : 'Email me a reset link'}</button>
+      <p class="auth-links"><a href="#/login">&larr; Back to sign in</a></p>`);
+    $('#f').onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target), btn = $('button', e.target);
+      btn.disabled = true; $('#err').textContent = '';
+      try {
+        const r = await api('POST', signup ? '/api/auth/register' : '/api/auth/forgot', { email: fd.get('email'), name: fd.get('name') || '' });
+        app.innerHTML = authCard(`<h2 class="auth-title">Check your inbox</h2><p>${esc(r.message)}</p>
+          <p class="muted small">Nothing arrived? Look in the junk folder, or try again in a few minutes.</p>
+          <p class="auth-links"><a href="#/login">&larr; Back to sign in</a></p>`);
+      } catch (err) { $('#err').textContent = err.message; btn.disabled = false; }
+    };
+  }
+
+  // Opened from the emailed link: choose a password, then you are signed in.
+  async function viewSetPassword(token) {
+    await authOptions();
+    let info;
+    try { info = await api('POST', '/api/auth/link', { token }); }
+    catch (err) {
+      app.innerHTML = authCard(`<h2 class="auth-title">This link cannot be used</h2><p>${esc(err.message)}</p>
+        <p class="auth-links"><a href="#/forgot">Send a new reset link</a><a href="#/login">Back to sign in</a></p>`);
+      return;
+    }
+    const signup = info.purpose === 'signup';
+    app.innerHTML = authCard(`
+      <h2 class="auth-title">${signup ? 'Finish creating your account' : 'Choose a new password'}</h2>
+      <p class="muted">${esc(info.email)}${signup ? ' &middot; viewer' : ''}</p>
+      ${signup ? `<label>Your name<input name="name" maxlength="120" autocomplete="name" value="${esc(info.name || '')}"></label>` : ''}
+      <label>${signup ? 'Password' : 'New password'} <span class="muted small">(at least 10 characters)</span><input type="password" name="next" minlength="10" autocomplete="new-password" required></label>
+      <label>Repeat password<input type="password" name="again" minlength="10" autocomplete="new-password" required></label>
+      <div class="err" id="err"></div>
+      <button class="btn primary block">${signup ? 'Create account' : 'Save password'}</button>`);
+    $('#f').onsubmit = async e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      if (fd.get('next') !== fd.get('again')) { $('#err').textContent = 'The passwords do not match'; return; }
+      try {
+        const body = { token, password: fd.get('next') };
+        if (signup) body.name = fd.get('name') || '';
+        const r = await api('POST', '/api/auth/complete', body);
+        S.me = r.user; await boot();
+        toast(signup ? 'Account created. Welcome!' : 'Password updated', 'ok'); go('#/');
       } catch (err) { $('#err').textContent = err.message; }
     };
   }
@@ -581,7 +651,7 @@
   async function viewUsers() {
     if (!can.admin()) { go('#/'); return; }
     const users = await api('GET', '/api/users');
-    shell('users', `<div class="page-head"><div><h1>Users</h1><p class="muted">You are the only admin. Add people as <b>editors</b> (can add techniques) or <b>viewers</b> (can only build and download playbooks).</p></div></div>
+    shell('users', `<div class="page-head"><div><h1>Users</h1><p class="muted">You are the only admin. Add people as <b>editors</b> (can add techniques) or <b>viewers</b> (can only build and download playbooks).${S.meta.selfService ? ` People with an ${esc(S.meta.signupDomains.map(d => '@' + d).join(' or '))} address can also create a viewer account themselves and reset their own password by email.` : ''}</p></div></div>
       <form class="card inline-form" id="add"><h3>Add a user</h3><div class="grid4">
         <label>Email<input name="email" type="email" required></label><label>Name<input name="name"></label>
         <label>Role<select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option></select></label>
@@ -618,6 +688,68 @@
     });
   }
 
+  // ---------- database backup (admin) ----------
+  async function viewBackup() {
+    if (!can.admin()) { go('#/'); return; }
+    const st = await api('GET', '/api/admin/database/status');
+    const when = d => d ? esc(new Date(d).toLocaleString()) : 'Not yet';
+    const kb = n => n == null ? '' : ` (${n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB'})`;
+    const r2 = st.r2;
+    shell('backup', `<div class="page-head"><div><h1>Backup</h1><p class="muted">Keep a copy of the database outside the server, and bring one back when you need to.</p></div></div>
+      ${st.sqlite ? '' : '<div class="note warn">This server uses PostgreSQL. Export, import and R2 backup apply to the SQLite database only; back up PostgreSQL with your database provider.</div>'}
+      <div class="card backup-card"><h3>Cloudflare R2 ${r2.enabled ? (r2.lastError ? '<span class="chip bad">Needs attention</span>' : '<span class="chip ok">On</span>') : '<span class="chip">Off</span>'}</h3>
+        ${r2.enabled ? `<p>The database is uploaded to <code>${esc(r2.bucket)}/${esc(r2.key)}</code> a few seconds after every change, and brought back from there when the container starts.</p>
+          <dl class="kv wide"><dt>At start-up</dt><dd>${esc(r2.restore || 'Nothing to restore')}</dd>
+            <dt>Last upload</dt><dd>${when(r2.lastUploadAt)}${kb(r2.lastUploadBytes)}${r2.pending ? ' &middot; a newer upload is waiting' : ''}</dd>
+            ${r2.lastError ? `<dt>Last error</dt><dd class="bad-text">${esc(r2.lastError)} <span class="muted small">(${when(r2.lastErrorAt)})</span></dd>` : ''}</dl>
+          <button class="btn" id="sync">Upload to R2 now</button>`
+        : '<p class="muted">Not configured. Set <code>R2_ACCOUNT_ID</code>, <code>R2_BUCKET</code>, <code>R2_ACCESS_KEY_ID</code> and <code>R2_SECRET_ACCESS_KEY</code> on the server to turn it on (see the README).</p>'}
+      </div>
+      <div class="card backup-card"><h3>Export</h3>
+        <p>Download the whole database (users, techniques, templates) as one <code>.sqlite</code> file. It contains password hashes, so store it somewhere private.</p>
+        <button class="btn primary" id="exp" ${st.sqlite ? '' : 'disabled'}>Download database</button></div>
+      <div class="card backup-card"><h3>Import</h3>
+        <p>Replace <b>everything</b> on this server with a <code>.sqlite</code> file exported from Lab Playbook. The current database is kept on the server as <code>labplaybook.sqlite.before-import</code>. Everyone is signed out afterwards, and passwords are the ones stored in the file.</p>
+        <input type="file" id="impFile" accept=".sqlite,.db,application/vnd.sqlite3,application/octet-stream" ${st.sqlite ? '' : 'disabled'}>
+        <div class="err" id="err"></div>
+        <button class="btn danger" id="imp" disabled>Import and replace</button></div>`);
+    const sync = $('#sync');
+    if (sync) sync.onclick = async () => {
+      sync.disabled = true; sync.textContent = 'Uploading…';
+      try { await api('POST', '/api/admin/database/sync'); toast('Uploaded to R2', 'ok'); } catch (e) { toast(e.message, 'bad'); }
+      if (S.me) viewBackup();
+    };
+    $('#exp').onclick = async () => {
+      const b = $('#exp'); b.disabled = true;
+      try {
+        const res = await fetch('/api/admin/database/export', { credentials: 'same-origin' });
+        if (!res.ok) { let m = res.statusText; try { m = (await res.json()).error || m; } catch (e) { /* ignore */ } throw new Error(m); }
+        const name = (/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'labplaybook.sqlite';
+        download(name, await res.blob(), 'application/vnd.sqlite3');
+      } catch (e) { toast(e.message, 'bad'); }
+      b.disabled = false;
+    };
+    const file = $('#impFile'), imp = $('#imp');
+    file.onchange = () => { imp.disabled = !file.files.length; $('#err').textContent = ''; };
+    imp.onclick = async () => {
+      const f = file.files[0]; if (!f) return;
+      if (!confirm(`Replace ALL data on this server with "${f.name}"?\n\nUsers, techniques and templates are replaced. Download an export first if you may need the current data.`)) return;
+      imp.disabled = true; imp.textContent = 'Importing…';
+      try {
+        const res = await fetch('/api/admin/database/import', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'LabPlaybook', 'Content-Type': 'application/octet-stream' }, body: f
+        });
+        const r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(r.error || res.statusText);
+        alert(`Database imported: ${r.users} users, ${r.techniques} techniques, ${r.templates} templates.` +
+          (r.r2 === 'uploaded' ? '\nThe copy in R2 was updated too.' : r.r2 === 'failed' ? '\nThe upload to R2 failed and will be retried; check the Backup page.' : '') +
+          '\n\nSign in again to continue.');
+        S.me = null; S.meta = null; go('#/login');
+      } catch (e) { $('#err').textContent = e.message; imp.disabled = false; imp.textContent = 'Import and replace'; }
+    };
+  }
+
   // ---------- router ----------
   async function loadTechniques() { S.techniques = await api('GET', '/api/techniques'); }
   async function boot() {
@@ -629,12 +761,20 @@
     closeModal();
     const [path, qs] = (location.hash.slice(1) || '/').split('?');
     const params = new URLSearchParams(qs || '');
+    let m0;
+    if ((m0 = path.match(/^\/set-password\/([A-Za-z0-9_-]{20,200})$/))) {
+      // An emailed link signs the visitor in as the account it was sent to once the password is saved.
+      await viewSetPassword(m0[1]); return;
+    }
     if (!S.me) {
       const r = await api('GET', '/api/auth/me').catch(() => ({}));
       S.me = r.user || null;
       if (S.me) await boot();
     }
-    if (!S.me) { viewLogin(); return; }
+    if (!S.me) {
+      if (path === '/register' || path === '/forgot') await viewEmailLink(path.slice(1)); else await viewLogin();
+      return;
+    }
     if (S.me.must_change_password && path !== '/account') { viewAccount(); return; }
     window.scrollTo(0, 0);
     try {
@@ -646,8 +786,9 @@
       else if (path === '/techniques/new') await viewEditor(null, params.get('return'));
       else if ((m = path.match(/^\/techniques\/(\d+)\/edit$/))) await viewEditor(+m[1], params.get('return'));
       else if (path === '/users') await viewUsers();
+      else if (path === '/backup') await viewBackup();
       else if (path === '/account') viewAccount();
-      else if (path === '/login') go('#/');
+      else if (path === '/login' || path === '/register' || path === '/forgot') go('#/');
       else go('#/');
     } catch (e) { if (S.me) toast(e.message, 'bad'); }
   }

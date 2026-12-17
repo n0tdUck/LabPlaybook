@@ -123,3 +123,10 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13.5px;font-weight:
 @media (max-width:1100px){.build{grid-template-columns:220px minmax(0,1fr)}.cart{grid-column:1/-1;position:static}.review{grid-template-columns:1fr}}
 @media (max-width:760px){.build,.lib{grid-template-columns:1fr}.filters{position:static;max-height:none}.start-grid,.flow{grid-template-columns:1fr}.grid2,.grid3,.grid4{grid-template-columns:1fr}
 .nav{flex-wrap:wrap;height:auto;padding:10px 14px;gap:8px}.nav nav{order:3;width:100%;flex:none}.who{display:none}.page{padding:18px 12px}.table{font-size:13px}}
+
+/* self-service sign-up / reset and backup page */
+.auth-title{margin:14px 0 6px;font-size:20px}
+.auth-links{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0 6px;font-size:14px}
+.backup-card{max-width:760px;margin:0 0 16px}.backup-card h3{margin-top:0;display:flex;align-items:center;gap:8px}
+.backup-card input[type=file]{display:block;margin:10px 0}
+.kv.wide{grid-template-columns:110px 1fr}.bad-text{color:var(--bad)}

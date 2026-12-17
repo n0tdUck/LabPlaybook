@@ -2,13 +2,15 @@
 const crypto = require('crypto');
 
 const env = process.env;
+const yes = v => /^(1|true|yes)$/i.test(v || '');
+const list = v => String(v || '').split(',').map(x => x.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
 
 const config = {
   port: parseInt(env.PORT || '3000', 10),
   // The single administrator. Only this email can ever hold the admin role.
   adminEmail: (env.ADMIN_EMAIL || 'nguyenhoaiduc94@gmail.com').trim().toLowerCase(),
   adminPassword: env.ADMIN_PASSWORD || '',
-  adminPasswordReset: /^(1|true|yes)$/i.test(env.ADMIN_PASSWORD_RESET || ''),
+  adminPasswordReset: yes(env.ADMIN_PASSWORD_RESET),
   sessionSecret: env.SESSION_SECRET || '',
   // Postgres when DATABASE_URL is set (Render), SQLite file otherwise (self-hosting).
   databaseUrl: env.DATABASE_URL || '',
@@ -19,8 +21,53 @@ const config = {
   // Platforms a technique can target. Order is the display order.
   platforms: ['Windows', 'Linux', 'macOS', 'Entra ID', 'AWS'],
   difficulties: ['Beginner', 'Intermediate', 'Advanced'],
-  roles: ['admin', 'editor', 'viewer']
+  roles: ['admin', 'editor', 'viewer'],
+  // Largest SQLite file the admin can import, in megabytes.
+  importMaxMb: Math.max(1, parseInt(env.IMPORT_MAX_MB || '200', 10) || 200),
+
+  // Cloudflare R2: the SQLite file is restored from the bucket at start-up and uploaded after every change.
+  r2: {
+    endpoint: (env.R2_ENDPOINT || (env.R2_ACCOUNT_ID ? `https://${env.R2_ACCOUNT_ID.trim()}.r2.cloudflarestorage.com` : '')).trim().replace(/\/+$/, ''),
+    bucket: (env.R2_BUCKET || '').trim(),
+    accessKeyId: (env.R2_ACCESS_KEY_ID || '').trim(),
+    secretAccessKey: (env.R2_SECRET_ACCESS_KEY || '').trim(),
+    key: (env.R2_OBJECT_KEY || 'labplaybook.sqlite').trim().replace(/^\/+/, ''),
+    region: 'auto',
+    // Wait this long after a change before uploading, so a burst of edits becomes one upload.
+    syncDelayMs: Math.max(1, parseInt(env.R2_SYNC_DELAY_SECONDS || '5', 10) || 5) * 1000
+  },
+
+  // Self-service accounts: people with an address in these domains can sign up as viewers and reset their own password.
+  signupDomains: list(env.SIGNUP_DOMAINS === undefined ? 'acloud.asia' : env.SIGNUP_DOMAINS),
+  // Public address of the app, used in the links that are emailed (e.g. https://playbook.example.com).
+  appUrl: (env.APP_URL || env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, ''),
+  linkMinutes: Math.max(5, parseInt(env.LINK_VALID_MINUTES || '60', 10) || 60),
+  smtp: {
+    host: (env.SMTP_HOST || '').trim(),
+    port: parseInt(env.SMTP_PORT || '587', 10) || 587,
+    secure: '', // filled in below: tls | starttls | none
+    user: env.SMTP_USER || '',
+    pass: env.SMTP_PASS || '',
+    from: (env.SMTP_FROM || env.SMTP_USER || '').trim()
+  }
 };
+
+config.smtp.secure = ['tls', 'starttls', 'none'].includes((env.SMTP_SECURE || '').toLowerCase())
+  ? env.SMTP_SECURE.toLowerCase() : (config.smtp.port === 465 ? 'tls' : 'starttls');
+
+const r2 = config.r2;
+const r2Given = [r2.endpoint, r2.bucket, r2.accessKeyId, r2.secretAccessKey];
+r2.enabled = r2Given.every(Boolean) && !config.databaseUrl;
+if (r2Given.some(Boolean) && !r2Given.every(Boolean)) {
+  console.warn('[config] R2 backup is OFF: set R2_ACCOUNT_ID (or R2_ENDPOINT), R2_BUCKET, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY.');
+} else if (r2Given.every(Boolean) && config.databaseUrl) {
+  console.warn('[config] R2 backup is OFF because DATABASE_URL is set (it only applies to the SQLite file).');
+}
+
+config.selfService = !!(config.signupDomains.length && config.smtp.host && config.smtp.from && config.appUrl);
+if (config.signupDomains.length && !config.selfService) {
+  console.warn('[config] Self-service sign-up and password reset are OFF: set SMTP_HOST, SMTP_FROM and APP_URL to turn them on.');
+}
 
 if (!config.sessionSecret) {
   config.sessionSecret = crypto.randomBytes(32).toString('hex');

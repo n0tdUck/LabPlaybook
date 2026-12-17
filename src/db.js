@@ -18,6 +18,8 @@ function makeKnex() {
 }
 
 const knex = makeKnex();
+const isSqlite = !config.databaseUrl;
+const sqliteFile = isSqlite ? path.resolve(config.sqlitePath) : null;
 
 async function migrate() {
   if (!(await knex.schema.hasTable('users'))) {
@@ -71,6 +73,19 @@ async function migrate() {
       t.timestamp('updated_at').notNullable().defaultTo(knex.fn.now());
     });
   }
+  // One-time links for self-service sign-up and password reset. Only a hash of the link's token is kept.
+  if (!(await knex.schema.hasTable('auth_tokens'))) {
+    await knex.schema.createTable('auth_tokens', t => {
+      t.increments('id');
+      t.string('email', 254).notNullable();
+      t.string('purpose', 16).notNullable(); // signup | reset
+      t.string('name', 120).notNullable().defaultTo('');
+      t.string('token_hash', 64).notNullable().unique();
+      t.bigInteger('expires_at').notNullable(); // epoch milliseconds
+      t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+      t.index(['email']);
+    });
+  }
 }
 
 async function ensureAdmin() {
@@ -114,7 +129,13 @@ async function seedSamples(adminId) {
   if (!config.seedSamples) return;
   const count = await knex('techniques').count({ n: '*' }).first();
   if (Number(count.n) > 0) return;
-  const samples = require('./data/sample-techniques');
+  let samples;
+  try { samples = require('./data/sample-techniques'); }
+  catch (e) {
+    if (e.code !== 'MODULE_NOT_FOUND') throw e;
+    console.warn('[setup] No sample techniques file (src/data/sample-techniques.js): starting with an empty library.');
+    return;
+  }
   for (const s of samples) {
     await knex('techniques').insert({
       ...s,
@@ -133,4 +154,4 @@ async function init() {
   await seedSamples(admin.id);
 }
 
-module.exports = { knex, init };
+module.exports = { knex, init, migrate, ensureAdmin, isSqlite, sqliteFile };

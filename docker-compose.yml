@@ -1,4 +1,5 @@
 # Self-hosting. SQLite by default (data kept in the "labplaybook-data" volume).
+# With the R2_* settings in .env, the SQLite file is also kept in Cloudflare R2 and restored from there at start-up.
 #   cp .env.example .env   # then edit it
 #   docker compose up -d
 # For PostgreSQL instead, run: docker compose --profile postgres up -d
@@ -7,6 +8,7 @@ services:
   app:
     build: .
     restart: unless-stopped
+    stop_grace_period: 20s   # time for the final upload to R2
     ports:
       - "${HOST_PORT:-3000}:3000"
     env_file: .env

@@ -46,5 +46,6 @@ tactics.forEach(tac => {
 techs.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 const out = { version, tactics, techniques: techs, order };
 const dest = path.join(__dirname, '..', 'src', 'data', 'attack-enterprise.json');
+fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.writeFileSync(dest, JSON.stringify(out));
 console.log(`ATT&CK v${version}: ${tactics.length} tactics, ${techs.length} techniques -> ${dest}`);

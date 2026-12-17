@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "build:attack": "node scripts/build-attack-data.js"
+    "build:attack": "node scripts/build-attack-data.js",
+    "ensure:data": "node scripts/ensure-attack-data.js"
   },
   "license": "MIT",
   "dependencies": {
