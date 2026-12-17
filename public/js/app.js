@@ -705,6 +705,10 @@
           <button class="btn" id="sync">Upload to R2 now</button>`
         : '<p class="muted">Not configured. Set <code>R2_ACCOUNT_ID</code>, <code>R2_BUCKET</code>, <code>R2_ACCESS_KEY_ID</code> and <code>R2_SECRET_ACCESS_KEY</code> on the server to turn it on (see the README).</p>'}
       </div>
+      <div class="card backup-card"><h3>Email test</h3>
+        <p>Send one test email now and see the mail provider's answer. Use this when sign-up or reset emails do not arrive.</p>
+        <div class="grid4"><label>Send to<input id="mailTo" type="email" value="${esc(S.me.email)}"></label><div class="end"><button class="btn" id="mailTest">Send test email</button></div></div>
+        <pre class="mail-out" id="mailOut" hidden></pre></div>
       <div class="card backup-card"><h3>Export</h3>
         <p>Download the whole database (users, techniques, templates) as one <code>.sqlite</code> file. It contains password hashes, so store it somewhere private.</p>
         <button class="btn primary" id="exp" ${st.sqlite ? '' : 'disabled'}>Download database</button></div>
@@ -713,6 +717,16 @@
         <input type="file" id="impFile" accept=".sqlite,.db,application/vnd.sqlite3,application/octet-stream" ${st.sqlite ? '' : 'disabled'}>
         <div class="err" id="err"></div>
         <button class="btn danger" id="imp" disabled>Import and replace</button></div>`);
+    $('#mailTest').onclick = async () => {
+      const b = $('#mailTest'), out = $('#mailOut'); b.disabled = true; out.hidden = false; out.textContent = 'Sending…';
+      try {
+        const res = await fetch('/api/admin/mail/test', { method: 'POST', credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'LabPlaybook', 'Content-Type': 'application/json' }, body: JSON.stringify({ to: $('#mailTo').value }) });
+        const r = await res.json().catch(() => ({}));
+        out.textContent = (res.ok ? 'Accepted by the provider. If it does not arrive, check junk/quarantine and the provider\'s logs.\n\n' : 'FAILED: ' + (r.error || res.statusText) + '\n\n') + JSON.stringify(r, null, 2);
+      } catch (e) { out.textContent = 'FAILED: ' + e.message; }
+      b.disabled = false;
+    };
     const sync = $('#sync');
     if (sync) sync.onclick = async () => {
       sync.disabled = true; sync.textContent = 'Uploading…';
