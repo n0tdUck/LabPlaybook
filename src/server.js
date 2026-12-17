@@ -465,6 +465,23 @@ app.post('/api/admin/database/sync', adminOnly, async (req, res) => {
   res.json(backup.status());
 });
 
+// ---------- email test (admin) ----------
+// Sends one email right away and returns the provider's answer, so delivery problems show on screen.
+app.post('/api/admin/mail/test', adminOnly, async (req, res) => {
+  const to = String(req.body.to || req.user.email).trim().toLowerCase();
+  if (!isEmail(to)) fail(400, 'Enter a valid email address');
+  const how = config.mailApi.enabled ? `${config.mailApi.provider} API` : (config.smtp.host ? `SMTP ${config.smtp.host}:${config.smtp.port}` : null);
+  const settings = { method: how, from: config.smtp.from || null, appUrl: config.appUrl || null, selfService: config.selfService, signupDomains: config.signupDomains };
+  if (!how || !config.smtp.from) return res.status(400).json({ error: 'Email sending is not configured (set MAIL_PROVIDER, MAIL_API_KEY and MAIL_FROM).', settings });
+  try {
+    const r = await mailer.sendMail({ to, subject: `${config.appName}: test email`, text: `This is a test email from ${config.appName}.\nIf you can read it, sign-up and password reset emails can be delivered to this address.` });
+    res.json({ ok: true, to, settings, provider: r });
+  } catch (e) {
+    console.error(`[mail] Test email to ${to} failed: ${e.message}`);
+    res.status(502).json({ error: e.message, settings });
+  }
+});
+
 // ---------- playbook generation ----------
 app.post('/api/playbook/render', requireAuth, async (req, res) => {
   const ids = (Array.isArray(req.body.techniqueIds) ? req.body.techniqueIds : []).map(Number).filter(Number.isInteger);
