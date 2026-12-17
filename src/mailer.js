@@ -1,6 +1,7 @@
 'use strict';
-// Small SMTP sender (implicit TLS or STARTTLS, AUTH PLAIN/LOGIN) on Node's net/tls, so no extra dependency.
-// Used only for the sign-up and password reset links.
+// Sends the sign-up and password reset emails, either through an email provider's HTTPS API
+// (Brevo, Resend or SendGrid) or through SMTP (implicit TLS or STARTTLS, AUTH PLAIN/LOGIN).
+// Both use Node's own fetch/net/tls, so there is no extra dependency.
 const net = require('net');
 const tls = require('tls');
 const os = require('os');
@@ -58,7 +59,7 @@ function replyReader(socket) {
   };
 }
 
-async function sendMail({ to, subject, text }, smtp = config.smtp) {
+async function sendSmtp({ to, subject, text }, smtp = config.smtp) {
   if (!smtp.host) throw new Error('SMTP is not configured');
   if (/[\r\n<>\s]/.test(to)) throw new Error('Invalid recipient');
   const mode = smtp.secure; // 'tls' | 'starttls' | 'none'
@@ -117,4 +118,54 @@ async function sendMail({ to, subject, text }, smtp = config.smtp) {
   }
 }
 
-module.exports = { sendMail, buildMessage };
+// ---------- HTTPS email APIs ----------
+function parseFrom(from) {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^<>\s]+)>\s*$/.exec(from || '');
+  return m ? { name: m[1].trim(), email: m[2] } : { name: '', email: String(from || '').trim() };
+}
+
+const PROVIDERS = {
+  brevo: {
+    url: 'https://api.brevo.com/v3/smtp/email',
+    headers: key => ({ 'api-key': key }),
+    body: (f, to, subject, text) => ({ sender: f.name ? f : { email: f.email }, to: [{ email: to }], subject, textContent: text })
+  },
+  resend: {
+    url: 'https://api.resend.com/emails',
+    headers: key => ({ authorization: `Bearer ${key}` }),
+    body: (f, to, subject, text) => ({ from: f.name ? `${f.name} <${f.email}>` : f.email, to: [to], subject, text })
+  },
+  sendgrid: {
+    url: 'https://api.sendgrid.com/v3/mail/send',
+    headers: key => ({ authorization: `Bearer ${key}` }),
+    body: (f, to, subject, text) => ({
+      personalizations: [{ to: [{ email: to }] }], from: f.name ? f : { email: f.email }, subject,
+      content: [{ type: 'text/plain', value: text }]
+    })
+  }
+};
+
+async function sendApi({ to, subject, text }, api = config.mailApi, from = config.smtp.from) {
+  const p = PROVIDERS[api.provider];
+  if (!p) throw new Error(`Unknown MAIL_PROVIDER: ${api.provider}`);
+  if (/[\r\n<>\s]/.test(to)) throw new Error('Invalid recipient');
+  const res = await fetch(api.url || p.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json', ...p.headers(api.apiKey) },
+    body: JSON.stringify(p.body(parseFrom(from), to, subject, text)),
+    signal: AbortSignal.timeout(api.timeoutMs || 20000)
+  });
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.text()).replace(/\s+/g, ' ').slice(0, 300); } catch { /* ignore */ }
+    throw new Error(`${api.provider} API rejected the email: HTTP ${res.status}${detail ? ' ' + detail : ''}`);
+  }
+  try { await res.arrayBuffer(); } catch { /* ignore */ }
+}
+
+// The HTTPS API wins when it is configured; otherwise SMTP.
+function sendMail(msg) {
+  return config.mailApi.enabled ? sendApi(msg) : sendSmtp(msg);
+}
+
+module.exports = { sendMail, sendApi, sendSmtp, buildMessage, PROVIDERS };
